@@ -1,0 +1,1005 @@
+# Principle Extraction: Development Guide
+
+## 1. Cloud Model Comparison (January 2026)
+
+### Cost Analysis for Your Use Case
+
+**Your workload:** 3 PDFs × ~300 pages × ~500 tokens/page = ~450K tokens input per book
+
+| Model | Input Cost | Output Cost | 1M Context | Best For |
+|-------|-----------|-------------|------------|----------|
+| **Gemini 2.0 Flash** | $0.10/1M | $0.40/1M | ✅ | Best value, your pick |
+| Gemini 2.0 Pro | $1.25/1M | $5.00/1M | ✅ | Higher quality extraction |
+| Gemini 1.5 Pro | $1.25/1M | $5.00/1M | ✅ 2M | Longest context |
+| Claude 3.5 Sonnet | $3.00/1M | $15.00/1M | 200K | Best reasoning |
+| Claude 3 Haiku | $0.25/1M | $1.25/1M | 200K | Fast + cheap |
+| GPT-4o | $2.50/1M | $10.00/1M | 128K | Good all-rounder |
+| GPT-4o-mini | $0.15/1M | $0.60/1M | 128K | Budget GPT option |
+| DeepSeek V3 | $0.27/1M | $1.10/1M | 64K | Cheapest "smart" model |
+
+### My Recommendation
+
+```
+PRIMARY:   Gemini 2.0 Flash (for bulk extraction)
+FALLBACK:  Gemini 2.0 Pro (for complex/ambiguous principles)
+VALIDATOR: Claude 3.5 Sonnet (spot-check 20% of extractions)
+```
+
+**Estimated Total Cost:**
+- Gemini 2.0 Flash: 3 books × 500K tokens × $0.10/1M = ~$0.15 input
+- Output (~100 principles × 500 tokens): ~$0.02
+- **Total: Under $1 for full extraction** (plus maybe $5 for validation with Claude)
+
+### API Access
+
+| Provider | API Endpoint | Free Tier |
+|----------|-------------|-----------|
+| Google AI Studio | `generativelanguage.googleapis.com` | 1500 req/day (Flash) |
+| Vertex AI | `aiplatform.googleapis.com` | $300 credits new users |
+| Anthropic | `api.anthropic.com` | None |
+| OpenAI | `api.openai.com` | None |
+
+---
+
+## 2. Project Structure
+
+```
+persuasion-engine-extraction/
+├── .env                          # API keys
+├── .cursorrules                  # Cursor AI instructions
+├── pyproject.toml                # Dependencies
+├── README.md
+│
+├── data/
+│   ├── books/                    # Source PDFs
+│   │   ├── cialdini_influence.pdf
+│   │   ├── kahneman_thinking.pdf
+│   │   └── voss_never_split.pdf
+│   ├── extracted_text/           # Processed text by chapter
+│   └── principles/               # Output YAML files
+│
+├── src/
+│   ├── __init__.py
+│   ├── config.py                 # Settings, API keys
+│   ├── pdf_processor.py          # PDF → structured text
+│   ├── chunker.py                # Smart chapter/section chunking
+│   ├── extractor.py              # Core extraction logic
+│   ├── validator.py              # Quality checks
+│   ├── models/
+│   │   ├── __init__.py
+│   │   ├── gemini.py             # Gemini API wrapper
+│   │   ├── claude.py             # Claude API wrapper (validation)
+│   │   └── base.py               # Abstract model interface
+│   └── schemas/
+│       ├── __init__.py
+│       └── principle.py          # Pydantic models
+│
+├── prompts/
+│   ├── extraction_system.txt     # Main extraction prompt
+│   ├── extraction_user.txt       # Per-chunk user prompt
+│   ├── validation_system.txt     # Validation prompt
+│   └── structure_mapping.txt     # Chapter detection prompt
+│
+├── scripts/
+│   ├── 01_extract_text.py        # PDF processing
+│   ├── 02_map_structure.py       # Chapter detection
+│   ├── 03_extract_principles.py  # Main extraction
+│   ├── 04_validate.py            # Quality checks
+│   └── 05_merge_catalog.py       # Combine all principles
+│
+└── tests/
+    ├── test_extraction.py
+    └── test_schemas.py
+```
+
+---
+
+## 3. Cursor System Prompt (.cursorrules)
+
+Save this as `.cursorrules` in your project root:
+
+```markdown
+# Persuasion Engine - Principle Extraction Pipeline
+
+## Project Context
+
+Building a principle extraction system that processes 3 behavioral psychology books (Cialdini's Influence, Kahneman's Thinking Fast and Slow, Voss's Never Split the Difference) and outputs a structured YAML catalog of persuasion principles with exact citations.
+
+## Critical Requirements
+
+1. **Citation Integrity**: Every principle MUST have verifiable book + chapter + page
+2. **No Hallucination**: If page number can't be determined, skip the principle
+3. **Structured Output**: All principles must conform to the Pydantic schema
+4. **Cost Efficiency**: Minimize API calls, use smart chunking
+
+## Tech Stack
+
+- Python 3.11+
+- `google-generativeai` for Gemini API
+- `anthropic` for Claude validation (optional)
+- `pydantic` for schema validation
+- `pymupdf` (fitz) for PDF processing
+- `pyyaml` for output
+- `rich` for CLI output
+- `python-dotenv` for config
+
+## Architecture Decisions
+
+### PDF Processing
+- Use PyMuPDF for text extraction (preserves layout better than pdfplumber)
+- Extract page numbers with text for citation tracking
+- Detect chapter boundaries using heading patterns
+
+### Chunking Strategy
+- Process one chapter at a time (fits in context)
+- Include 2-page overlap at chapter boundaries
+- Pass chapter metadata (title, page range) with each chunk
+
+### API Interaction
+- Use Gemini 2.0 Flash as primary model
+- Structured output mode (response_schema) for reliable JSON
+- Implement retry with exponential backoff
+- Cache responses to avoid re-processing
+
+### Output Format
+- One YAML file per book
+- Principles sorted by page number
+- Include extraction metadata (model, timestamp, confidence)
+
+## Code Style
+
+- Type hints everywhere
+- Async where beneficial (API calls)
+- Rich logging with progress bars
+- Modular functions, single responsibility
+- Config via environment variables
+
+## Schema Definition
+
+```python
+from pydantic import BaseModel, Field
+from typing import Optional
+
+class Source(BaseModel):
+    book: str
+    author: str
+    chapter: int | str
+    page: int
+    page_range: Optional[str] = None
+
+class Principle(BaseModel):
+    principle_id: str = Field(pattern=r'^[a-z]+_[a-z_]+_\d{2}$')
+    name: str
+    source: Source
+    definition: str = Field(min_length=50, max_length=500)
+    triggers: list[str] = Field(min_length=2)
+    signals: list[str] = Field(min_length=3)
+    intervention: str
+    example_response: str
+    mechanism: str = Field(min_length=30)
+    counter_indicators: list[str] = Field(default_factory=list)
+    related_principles: list[str] = Field(default_factory=list)
+```
+
+## File-Specific Instructions
+
+### src/pdf_processor.py
+- Extract text with page numbers preserved
+- Return dict: {page_num: text_content}
+- Handle multi-column layouts
+- Skip headers/footers/page numbers
+
+### src/chunker.py
+- Detect chapters via regex patterns (e.g., "Chapter \d+", "PART [IVX]+")
+- Output: list of ChapterChunk(title, start_page, end_page, text)
+- Handle books with different structures
+
+### src/extractor.py
+- Main extraction logic
+- Build prompt with chapter text + schema
+- Parse response into Principle objects
+- Handle partial failures gracefully
+
+### src/models/gemini.py
+- Wrapper for google.generativeai
+- Use response_schema for structured output
+- Implement rate limiting (15 RPM for free tier)
+- Return typed responses
+
+### prompts/extraction_system.txt
+- Include full schema definition
+- Emphasize citation requirements
+- Provide 2-3 few-shot examples
+- Specify failure modes (when to skip)
+
+## Testing Requirements
+
+- Test schema validation with edge cases
+- Test PDF extraction on sample pages
+- Mock API calls for unit tests
+- Integration test on one chapter
+
+## Common Pitfalls to Avoid
+
+1. Don't trust page numbers from PDF text extraction - verify against PDF metadata
+2. Don't extract principles from forewords/introductions
+3. Don't combine principles that should be separate
+4. Don't invent page numbers - better to use chapter reference only
+5. Don't over-extract - 15-25 principles per book is enough
+
+## Commands to Implement
+
+```bash
+# Full pipeline
+python -m scripts.01_extract_text
+python -m scripts.02_map_structure  
+python -m scripts.03_extract_principles
+python -m scripts.04_validate
+python -m scripts.05_merge_catalog
+
+# Or single command
+python -m src.main --book cialdini --validate
+```
+```
+
+---
+
+## 4. Core Implementation Files
+
+### 4.1 Dependencies (pyproject.toml)
+
+```toml
+[project]
+name = "persuasion-extraction"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "google-generativeai>=0.8.0",
+    "anthropic>=0.40.0",
+    "pymupdf>=1.24.0",
+    "pydantic>=2.0.0",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0.0",
+    "rich>=13.0.0",
+    "tenacity>=8.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0", "pytest-asyncio>=0.23.0"]
+```
+
+### 4.2 Config (.env.example)
+
+```bash
+# Primary extraction model
+GEMINI_API_KEY=your_gemini_api_key
+
+# Optional: For validation
+ANTHROPIC_API_KEY=your_anthropic_key
+
+# Settings
+EXTRACTION_MODEL=gemini-2.0-flash
+VALIDATION_MODEL=claude-3-5-sonnet-20241022
+MAX_PRINCIPLES_PER_CHAPTER=8
+CONFIDENCE_THRESHOLD=0.7
+```
+
+### 4.3 Schema Definition (src/schemas/principle.py)
+
+```python
+"""Pydantic schemas for principle extraction."""
+
+from pydantic import BaseModel, Field, field_validator
+from typing import Optional
+from enum import Enum
+
+
+class TriggerType(str, Enum):
+    PRICE_OBJECTION = "price_objection"
+    STALLING = "stalling"
+    PAIN_EXPRESSED = "pain_expressed"
+    COMPETITOR_MENTION = "competitor_mention"
+    FEATURE_QUESTION = "feature_question"
+    TRUST_DEFICIT = "trust_deficit"
+    AUTHORITY_QUESTION = "authority_question"
+    URGENCY_ABSENT = "urgency_absent"
+    COMMITMENT_HESITATION = "commitment_hesitation"
+    INFORMATION_OVERLOAD = "information_overload"
+    RELATIONSHIP_BUILDING = "relationship_building"
+    NEGOTIATION_ACTIVE = "negotiation_active"
+    CLOSE_ATTEMPT = "close_attempt"
+    OBJECTION_UNSPOKEN = "objection_unspoken"
+    POSITIVE_SIGNAL = "positive_signal"
+
+
+class Source(BaseModel):
+    """Citation information for a principle."""
+    book: str
+    author: str
+    chapter: int | str
+    page: int = Field(ge=1)
+    page_range: Optional[str] = None
+    
+    @field_validator('page_range')
+    @classmethod
+    def validate_page_range(cls, v):
+        if v and '-' not in v:
+            raise ValueError('page_range must be in format "start-end"')
+        return v
+
+
+class Principle(BaseModel):
+    """A single persuasion principle extracted from a book."""
+    
+    principle_id: str = Field(
+        pattern=r'^[a-z]+_[a-z_]+_\d{2}$',
+        description="Format: authorname_concept_number"
+    )
+    name: str = Field(min_length=2, max_length=50)
+    source: Source
+    
+    definition: str = Field(
+        min_length=50,
+        max_length=500,
+        description="1-3 sentences explaining the principle"
+    )
+    
+    triggers: list[str] = Field(
+        min_length=2,
+        description="Situation codes from taxonomy"
+    )
+    
+    signals: list[str] = Field(
+        min_length=3,
+        max_length=7,
+        description="Customer phrases that indicate this principle applies"
+    )
+    
+    intervention: str = Field(
+        min_length=30,
+        description="How to apply this principle"
+    )
+    
+    example_response: str = Field(
+        min_length=20,
+        max_length=300,
+        description="Sample sales rep response"
+    )
+    
+    mechanism: str = Field(
+        min_length=30,
+        description="Why this works psychologically (from the book)"
+    )
+    
+    counter_indicators: list[str] = Field(
+        default_factory=list,
+        description="When NOT to use this principle"
+    )
+    
+    related_principles: list[str] = Field(
+        default_factory=list,
+        description="Related principle_ids"
+    )
+    
+    # Metadata
+    extraction_confidence: Optional[float] = Field(
+        default=None, ge=0.0, le=1.0
+    )
+
+
+class ChapterChunk(BaseModel):
+    """A chapter or section of a book for processing."""
+    book_id: str
+    chapter_number: int | str
+    chapter_title: str
+    start_page: int
+    end_page: int
+    text: str
+    
+
+class ExtractionResult(BaseModel):
+    """Result of extracting principles from a chunk."""
+    chunk: ChapterChunk
+    principles: list[Principle]
+    skipped_concepts: list[str] = Field(
+        default_factory=list,
+        description="Concepts found but skipped due to weak grounding"
+    )
+    model_used: str
+    timestamp: str
+```
+
+### 4.4 Gemini Wrapper (src/models/gemini.py)
+
+```python
+"""Gemini API wrapper with structured output support."""
+
+import google.generativeai as genai
+from tenacity import retry, stop_after_attempt, wait_exponential
+from pydantic import BaseModel
+from typing import Type, TypeVar
+import json
+import os
+
+from ..schemas.principle import Principle
+
+T = TypeVar('T', bound=BaseModel)
+
+
+class GeminiExtractor:
+    """Wrapper for Gemini API with structured output."""
+    
+    def __init__(self, model_name: str = "gemini-2.0-flash"):
+        genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
+        self.model = genai.GenerativeModel(model_name)
+        self.model_name = model_name
+    
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=4, max=60)
+    )
+    async def extract_principles(
+        self,
+        system_prompt: str,
+        chapter_text: str,
+        chapter_metadata: dict
+    ) -> list[Principle]:
+        """Extract principles from a chapter chunk."""
+        
+        user_prompt = f"""
+## Chapter Information
+- Book: {chapter_metadata['book']}
+- Author: {chapter_metadata['author']}
+- Chapter: {chapter_metadata['chapter_number']} - {chapter_metadata['chapter_title']}
+- Page Range: {chapter_metadata['start_page']}-{chapter_metadata['end_page']}
+
+## Chapter Text
+
+{chapter_text}
+
+---
+
+Extract all persuasion principles from this chapter. Follow the schema exactly.
+Return a JSON array of principles. If no clear principles exist, return an empty array.
+"""
+        
+        response = await self.model.generate_content_async(
+            contents=[
+                {"role": "user", "parts": [{"text": system_prompt + "\n\n" + user_prompt}]}
+            ],
+            generation_config=genai.GenerationConfig(
+                response_mime_type="application/json",
+                temperature=0.2,  # Low for consistency
+            )
+        )
+        
+        # Parse response
+        try:
+            data = json.loads(response.text)
+            if isinstance(data, dict) and "principles" in data:
+                data = data["principles"]
+            
+            principles = [Principle.model_validate(p) for p in data]
+            return principles
+        except Exception as e:
+            print(f"Failed to parse response: {e}")
+            print(f"Raw response: {response.text[:500]}")
+            return []
+    
+    @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=2, max=30))
+    async def validate_principle(
+        self,
+        principle: Principle,
+        source_text: str
+    ) -> dict:
+        """Validate a principle against source text."""
+        
+        prompt = f"""
+Validate this principle extraction:
+
+## Principle
+{principle.model_dump_json(indent=2)}
+
+## Source Text (from page {principle.source.page})
+{source_text}
+
+## Validation Tasks
+1. Can the definition be verified from this text? (yes/no + explanation)
+2. Is the mechanism from the book, not inferred? (yes/no + explanation)
+3. Is the page number plausible? (yes/no)
+
+Return JSON:
+{{
+    "definition_verified": boolean,
+    "mechanism_grounded": boolean,
+    "page_plausible": boolean,
+    "overall_valid": boolean,
+    "issues": ["list of issues if any"],
+    "confidence": 0.0-1.0
+}}
+"""
+        
+        response = await self.model.generate_content_async(
+            contents=prompt,
+            generation_config=genai.GenerationConfig(
+                response_mime_type="application/json",
+                temperature=0.1,
+            )
+        )
+        
+        return json.loads(response.text)
+```
+
+### 4.5 PDF Processor (src/pdf_processor.py)
+
+```python
+"""PDF text extraction with page number preservation."""
+
+import fitz  # PyMuPDF
+from pathlib import Path
+from dataclasses import dataclass
+from rich.progress import Progress, TaskID
+import re
+
+
+@dataclass
+class PageContent:
+    """Content of a single PDF page."""
+    page_num: int
+    text: str
+    is_chapter_start: bool = False
+    chapter_title: str | None = None
+
+
+class PDFProcessor:
+    """Extract and structure text from PDF books."""
+    
+    # Common chapter heading patterns
+    CHAPTER_PATTERNS = [
+        r'^Chapter\s+(\d+)',
+        r'^CHAPTER\s+(\d+)',
+        r'^PART\s+([IVXLC]+)',
+        r'^Part\s+([IVXLC]+)',
+        r'^\d+\.\s+[A-Z]',  # "1. Introduction"
+    ]
+    
+    def __init__(self, pdf_path: str | Path):
+        self.pdf_path = Path(pdf_path)
+        self.doc = fitz.open(self.pdf_path)
+        self.pages: list[PageContent] = []
+    
+    def extract_all_pages(self, progress: Progress | None = None) -> list[PageContent]:
+        """Extract text from all pages with metadata."""
+        
+        task_id = None
+        if progress:
+            task_id = progress.add_task(
+                f"Extracting {self.pdf_path.name}",
+                total=len(self.doc)
+            )
+        
+        for page_num in range(len(self.doc)):
+            page = self.doc[page_num]
+            text = page.get_text("text")
+            
+            # Clean up common PDF artifacts
+            text = self._clean_text(text)
+            
+            # Detect chapter boundaries
+            is_chapter, chapter_title = self._detect_chapter_start(text)
+            
+            self.pages.append(PageContent(
+                page_num=page_num + 1,  # 1-indexed for citations
+                text=text,
+                is_chapter_start=is_chapter,
+                chapter_title=chapter_title
+            ))
+            
+            if progress and task_id:
+                progress.update(task_id, advance=1)
+        
+        return self.pages
+    
+    def _clean_text(self, text: str) -> str:
+        """Clean common PDF extraction artifacts."""
+        # Remove excessive whitespace
+        text = re.sub(r'\n{3,}', '\n\n', text)
+        # Remove page numbers (common patterns)
+        text = re.sub(r'^\d+\s*$', '', text, flags=re.MULTILINE)
+        # Remove headers/footers (heuristic: very short lines at start/end)
+        lines = text.split('\n')
+        if lines and len(lines[0]) < 50:
+            lines = lines[1:]
+        if lines and len(lines[-1]) < 50:
+            lines = lines[:-1]
+        return '\n'.join(lines)
+    
+    def _detect_chapter_start(self, text: str) -> tuple[bool, str | None]:
+        """Detect if page starts a new chapter."""
+        first_lines = '\n'.join(text.split('\n')[:5])
+        
+        for pattern in self.CHAPTER_PATTERNS:
+            match = re.search(pattern, first_lines, re.MULTILINE)
+            if match:
+                # Extract chapter title (next non-empty line)
+                lines = first_lines.split('\n')
+                for i, line in enumerate(lines):
+                    if re.search(pattern, line):
+                        title = lines[i+1] if i+1 < len(lines) else line
+                        return True, title.strip()
+        
+        return False, None
+    
+    def get_chapters(self) -> list[dict]:
+        """Get chapter boundaries from extracted pages."""
+        if not self.pages:
+            self.extract_all_pages()
+        
+        chapters = []
+        current_chapter = None
+        
+        for page in self.pages:
+            if page.is_chapter_start:
+                if current_chapter:
+                    current_chapter['end_page'] = page.page_num - 1
+                    chapters.append(current_chapter)
+                
+                current_chapter = {
+                    'title': page.chapter_title,
+                    'start_page': page.page_num,
+                    'end_page': None
+                }
+        
+        # Close last chapter
+        if current_chapter:
+            current_chapter['end_page'] = self.pages[-1].page_num
+            chapters.append(current_chapter)
+        
+        return chapters
+    
+    def get_chapter_text(self, start_page: int, end_page: int) -> str:
+        """Get combined text for a page range."""
+        if not self.pages:
+            self.extract_all_pages()
+        
+        texts = []
+        for page in self.pages:
+            if start_page <= page.page_num <= end_page:
+                texts.append(f"[Page {page.page_num}]\n{page.text}")
+        
+        return '\n\n'.join(texts)
+    
+    def close(self):
+        """Close the PDF document."""
+        self.doc.close()
+```
+
+### 4.6 Main Extraction Script (scripts/03_extract_principles.py)
+
+```python
+"""Main principle extraction script."""
+
+import asyncio
+import os
+from pathlib import Path
+from datetime import datetime
+import yaml
+from rich.console import Console
+from rich.progress import Progress
+from dotenv import load_dotenv
+
+from src.pdf_processor import PDFProcessor
+from src.models.gemini import GeminiExtractor
+from src.schemas.principle import Principle, ExtractionResult
+
+load_dotenv()
+console = Console()
+
+# Book configurations
+BOOKS = {
+    "cialdini": {
+        "file": "cialdini_influence.pdf",
+        "author": "Robert Cialdini",
+        "title": "Influence: The Psychology of Persuasion"
+    },
+    "kahneman": {
+        "file": "kahneman_thinking.pdf", 
+        "author": "Daniel Kahneman",
+        "title": "Thinking, Fast and Slow"
+    },
+    "voss": {
+        "file": "voss_never_split.pdf",
+        "author": "Chris Voss",
+        "title": "Never Split the Difference"
+    }
+}
+
+# Load system prompt
+SYSTEM_PROMPT = Path("prompts/extraction_system.txt").read_text()
+
+
+async def extract_book(book_id: str) -> list[Principle]:
+    """Extract all principles from a single book."""
+    
+    book_config = BOOKS[book_id]
+    pdf_path = Path(f"data/books/{book_config['file']}")
+    
+    if not pdf_path.exists():
+        console.print(f"[red]Book not found: {pdf_path}[/red]")
+        return []
+    
+    console.print(f"\n[bold blue]Processing: {book_config['title']}[/bold blue]")
+    
+    # Extract PDF
+    processor = PDFProcessor(pdf_path)
+    with Progress() as progress:
+        processor.extract_all_pages(progress)
+    
+    chapters = processor.get_chapters()
+    console.print(f"Found {len(chapters)} chapters")
+    
+    # Initialize extractor
+    extractor = GeminiExtractor(os.getenv("EXTRACTION_MODEL", "gemini-2.0-flash"))
+    
+    all_principles = []
+    
+    with Progress() as progress:
+        task = progress.add_task("Extracting principles...", total=len(chapters))
+        
+        for chapter in chapters:
+            chapter_text = processor.get_chapter_text(
+                chapter['start_page'],
+                chapter['end_page']
+            )
+            
+            # Skip very short chapters (likely TOC, acknowledgments, etc.)
+            if len(chapter_text) < 1000:
+                progress.update(task, advance=1)
+                continue
+            
+            metadata = {
+                "book": book_config['title'],
+                "author": book_config['author'],
+                "chapter_number": chapters.index(chapter) + 1,
+                "chapter_title": chapter['title'],
+                "start_page": chapter['start_page'],
+                "end_page": chapter['end_page']
+            }
+            
+            try:
+                principles = await extractor.extract_principles(
+                    SYSTEM_PROMPT,
+                    chapter_text,
+                    metadata
+                )
+                
+                all_principles.extend(principles)
+                console.print(
+                    f"  Chapter '{chapter['title']}': "
+                    f"[green]{len(principles)} principles[/green]"
+                )
+                
+            except Exception as e:
+                console.print(f"  [red]Error in chapter {chapter['title']}: {e}[/red]")
+            
+            progress.update(task, advance=1)
+            
+            # Rate limiting
+            await asyncio.sleep(1)
+    
+    processor.close()
+    return all_principles
+
+
+def save_principles(book_id: str, principles: list[Principle]):
+    """Save extracted principles to YAML."""
+    
+    output_dir = Path("data/principles")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    
+    output_file = output_dir / f"{book_id}_principles.yaml"
+    
+    data = {
+        "book_id": book_id,
+        "extracted_at": datetime.now().isoformat(),
+        "model": os.getenv("EXTRACTION_MODEL", "gemini-2.0-flash"),
+        "principle_count": len(principles),
+        "principles": [p.model_dump() for p in principles]
+    }
+    
+    with open(output_file, 'w') as f:
+        yaml.dump(data, f, default_flow_style=False, allow_unicode=True)
+    
+    console.print(f"\n[green]Saved {len(principles)} principles to {output_file}[/green]")
+
+
+async def main():
+    """Run extraction for all books."""
+    
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--book", choices=list(BOOKS.keys()) + ["all"], default="all")
+    args = parser.parse_args()
+    
+    books_to_process = list(BOOKS.keys()) if args.book == "all" else [args.book]
+    
+    for book_id in books_to_process:
+        principles = await extract_book(book_id)
+        if principles:
+            save_principles(book_id, principles)
+    
+    console.print("\n[bold green]Extraction complete![/bold green]")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+### 4.7 Extraction System Prompt (prompts/extraction_system.txt)
+
+```
+You are extracting persuasion principles from behavioral psychology books for a sales coaching system. Every principle MUST have verifiable citations.
+
+## OUTPUT SCHEMA
+
+Return a JSON array of principles. Each principle must have:
+
+```json
+{
+  "principle_id": "authorname_concept_01",
+  "name": "Principle Name",
+  "source": {
+    "book": "Full Book Title",
+    "author": "Author Name", 
+    "chapter": 1,
+    "page": 123,
+    "page_range": "123-128"
+  },
+  "definition": "1-3 sentences explaining the principle. Must closely match the book's language.",
+  "triggers": ["situation_code_1", "situation_code_2"],
+  "signals": [
+    "Customer phrase 1",
+    "Customer phrase 2", 
+    "Customer phrase 3"
+  ],
+  "intervention": "How to apply this in a sales context.",
+  "example_response": "A realistic sales rep response using this principle.",
+  "mechanism": "Why this works psychologically - from the book, not inferred.",
+  "counter_indicators": ["When NOT to use this"],
+  "related_principles": []
+}
+```
+
+## TRIGGER CODES (use these exactly)
+
+- price_objection
+- stalling  
+- pain_expressed
+- competitor_mention
+- feature_question
+- trust_deficit
+- authority_question
+- urgency_absent
+- commitment_hesitation
+- information_overload
+- relationship_building
+- negotiation_active
+- close_attempt
+- objection_unspoken
+- positive_signal
+
+## EXTRACTION RULES
+
+1. **CITATION REQUIRED**: Skip any principle where you cannot identify a specific page
+2. **DEFINITION FIDELITY**: The definition must be verifiable against the source page
+3. **MECHANISM FROM BOOK**: The "why it works" must come from the author's explanation
+4. **SALES APPLICABLE**: Skip academic concepts without clear sales application
+5. **GRANULAR**: Split compound concepts (e.g., "Reciprocity" → multiple sub-principles)
+6. **REALISTIC SIGNALS**: Use phrases a real customer would say
+
+## EXAMPLES
+
+### Good Extraction (Cialdini - Scarcity)
+```json
+{
+  "principle_id": "cialdini_scarcity_01",
+  "name": "Scarcity",
+  "source": {
+    "book": "Influence: The Psychology of Persuasion",
+    "author": "Robert Cialdini",
+    "chapter": 7,
+    "page": 178
+  },
+  "definition": "People assign more value to opportunities when they are less available. The possibility of losing something motivates action more than gaining something of equal value.",
+  "triggers": ["stalling", "urgency_absent", "commitment_hesitation"],
+  "signals": [
+    "I need to think about it",
+    "No rush on this",
+    "I'm looking at other options"
+  ],
+  "intervention": "Highlight genuine limitations - time, availability, or exclusivity. Focus on what they lose, not what they gain.",
+  "example_response": "We only have three implementation slots left this quarter. If Q2 timing matters, I'd recommend we lock in your spot now.",
+  "mechanism": "Loss aversion makes potential unavailability more motivating than potential gain. Scarcity also implies quality through social proof.",
+  "counter_indicators": ["Customer explicitly stated no timeline", "Product has unlimited availability"],
+  "related_principles": ["kahneman_loss_aversion_01"]
+}
+```
+
+### Bad Extraction (would be rejected)
+```json
+{
+  "principle_id": "cialdini_general_01",
+  "name": "Persuasion",
+  "source": {
+    "book": "Influence",
+    "author": "Cialdini",
+    "chapter": "Introduction",
+    "page": null  // ❌ No page number
+  },
+  "definition": "People can be persuaded.", // ❌ Too vague
+  "mechanism": "Because psychology" // ❌ Not from book
+}
+```
+
+## PROCESS
+
+1. Read the chapter text carefully
+2. Identify distinct persuasion concepts
+3. For each concept, locate the specific page where it's explained
+4. Extract the author's definition and mechanism
+5. Translate to sales context with realistic examples
+6. Validate all fields before including
+
+If a chapter has no extractable principles, return an empty array: []
+```
+
+---
+
+## 5. Quick Start Commands
+
+```bash
+# 1. Create project
+mkdir persuasion-extraction && cd persuasion-extraction
+
+# 2. Setup environment
+python -m venv venv
+source venv/bin/activate  # or `venv\Scripts\activate` on Windows
+pip install google-generativeai pymupdf pydantic pyyaml python-dotenv rich tenacity
+
+# 3. Create structure
+mkdir -p data/books data/principles src/models src/schemas prompts scripts
+
+# 4. Add your PDFs to data/books/
+
+# 5. Set API key
+echo "GEMINI_API_KEY=your_key_here" > .env
+
+# 6. Run extraction (after implementing files above)
+python -m scripts.03_extract_principles --book cialdini
+```
+
+---
+
+## 6. Token Optimization Tips
+
+1. **Strip front/back matter**: Skip table of contents, acknowledgments, index
+2. **Process chapters individually**: Don't send entire book
+3. **Use page markers**: `[Page 123]` tags let you skip re-sending context
+4. **Cache aggressively**: Store extracted text, don't re-process PDFs
+5. **Batch validation**: Validate multiple principles in one call
+
+**Expected token usage per book:**
+- Input: ~150K tokens (chapter text + prompts)
+- Output: ~10K tokens (15-25 principles)
+- **Cost with Gemini 2.0 Flash: ~$0.02 per book**
+
+---
+
+## 7. Next Steps After Extraction
+
+Once you have your principle catalog:
+
+1. **Manual review**: Spot-check 20% of principles against books
+2. **Deduplication**: Merge similar principles across books  
+3. **Trigger mapping**: Ensure every situation has 2+ principles
+4. **Export for training**: Convert to format needed for DPO

@@ -1,0 +1,58 @@
+You are analyzing a book's structure to identify chapters and sections.
+
+Return JSON only. No markdown, no commentary, no extra keys.
+
+## TASK
+
+Analyze the provided text and identify:
+1. Chapter boundaries (where new chapters start)
+2. Chapter titles
+3. Page ranges for each chapter
+4. Section headings within chapters
+
+## OUTPUT FORMAT
+
+Return JSON:
+```json
+{
+  "chapters": [
+    {
+      "number": 1,
+      "title": "Chapter Title",
+      "start_page": 10,
+      "end_page": 45,
+      "sections": [
+        {
+          "title": "Section Title",
+          "start_page": 10,
+          "end_page": 20
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "total_pages": 300,
+    "has_table_of_contents": true,
+    "chapter_numbering_style": "numeric" | "roman" | "named"
+  }
+}
+```
+
+## DETECTION RULES
+
+1. Look for chapter markers: "Chapter 1", "CHAPTER I", "Part One", etc.
+2. Chapter titles usually follow immediately after the marker
+3. Page numbers should be sequential
+4. Skip front matter (TOC, acknowledgments, preface) unless they contain principles
+5. Skip back matter (index, bibliography) unless they contain principles
+6. Use explicit page markers like [Page X] when present; do not invent page ranges
+
+## COMMON PATTERNS
+
+- "Chapter 1: Title"
+- "CHAPTER ONE - Title"
+- "Part I: Title"
+- "1. Title" (numbered sections)
+- "Introduction", "Conclusion" (special chapters)
+
+Identify all chapters and their boundaries accurately.
